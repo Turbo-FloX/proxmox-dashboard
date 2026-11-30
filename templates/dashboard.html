@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Proxmox Cluster Dashboard</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg: #0F172A;
+            --card: rgba(27, 35, 54, 0.55);
+            --card-solid: #1B2336;
+            --border: rgba(255, 255, 255, 0.08);
+            --border-soft: rgba(255, 255, 255, 0.05);
+            --fg: #F8FAFC;
+            --fg-muted: #94A3B8;
+            --accent: #22C55E;
+            --blue: #58A6FF;
+            --purple: #A371F7;
+            --orange: #F0883E;
+            --yellow: #D29922;
+            --red: #EF4444;
+            --nas: #6F7ADF;
+            --mono: 'Fira Code', monospace;
+            --sans: 'Fira Sans', system-ui, sans-serif;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        html, body { height: 100%; }
+
+        body {
+            font-family: var(--sans);
+            background:
+                radial-gradient(1200px 700px at 8% -12%, rgba(88, 166, 255, 0.14), transparent 60%),
+                radial-gradient(1000px 700px at 92% 110%, rgba(163, 113, 247, 0.12), transparent 60%),
+                radial-gradient(800px 500px at 50% 50%, rgba(34, 197, 94, 0.05), transparent 65%),
+                linear-gradient(160deg, #0B1120 0%, var(--bg) 50%, #090E1A 100%);
+            background-attachment: fixed;
+            color: var(--fg);
+            overflow: hidden;
+            font-size: 13px;
+        }
+
+        /* grille de fond subtile */
+        body::before {
+            content: "";
+            position: fixed; inset: 0; z-index: 0; pointer-events: none;
+            background-image:
+                linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
+            background-size: 44px 44px;
+            -webkit-mask-image: radial-gradient(ellipse 90% 80% at 50% 40%, black 20%, transparent 80%);
+            mask-image: radial-gradient(ellipse 90% 80% at 50% 40%, black 20%, transparent 80%);
+        }
+        /* grain très léger */
+        body::after {
+            content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none; opacity: 0.35;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.04 0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+        }
+
+        .dashboard {
+            position: relative; z-index: 1;
+            display: grid;
+            grid-template-columns: 1fr;
+            grid-template-rows: auto minmax(0, 1fr) auto;
+            gap: 10px;
+            padding: 10px 12px;
+            height: 100vh;
+            max-width: 1920px;
+            margin: 0 auto;
+        }
+
+        /* ---------- Header ---------- */
+        .header {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 10px 18px;
+            background: linear-gradient(120deg, rgba(255,255,255,0.06), rgba(255,255,255,0.015)), var(--card);
+            backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            min-height: 58px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.07);
+        }
+        .header-left { display: flex; align-items: center; gap: 12px; }
+        .header-title { font-size: 1.05rem; font-weight: 700; letter-spacing: -0.02em; }
+        .header-title em { font-style: normal; color: var(--accent); }
+        .cluster-status { display: flex; align-items: center; gap: 7px; font-size: 0.72rem; color: var(--fg-muted); }
+        .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px rgba(34,197,94,0.9); flex: none; animation: breathe 2.4s ease-in-out infinite; }
+        .status-dot.degraded { background: var(--yellow); box-shadow: 0 0 10px rgba(210,153,34,0.9); }
+        .status-dot.down { background: var(--red); box-shadow: 0 0 10px rgba(239,68,68,0.9); animation: none; }
+        @keyframes breathe { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
+        @media (prefers-reduced-motion: reduce) { .status-dot { animation: none; } }
+
+        .header-right { display: flex; align-items: center; gap: 10px; }
+        .online-count {
+            font-size: 0.68rem; color: var(--fg-muted);
+            background: rgba(255,255,255,0.05); border: 1px solid var(--border);
+            padding: 3px 10px; border-radius: 999px; font-family: var(--mono);
+        }
+        .auto-refresh { font-size: 0.68rem; color: var(--fg-muted); font-family: var(--mono); min-width: 70px; text-align: right; }
+
+        /* ---------- Grille des machines ---------- */
+        .nodes-grid {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 10px;
+            min-height: 0;
+        }
+
+        .card {
+            background: linear-gradient(165deg, rgba(255,255,255,0.055), rgba(255,255,255,0.015) 45%), var(--card);
+            backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            overflow: hidden;
+            display: flex; flex-direction: column;
+            min-height: 0;
+            box-shadow: 0 10px 28px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.07);
+        }
+        .card.offline { opacity: 0.55; border-color: rgba(239,68,68,0.5); }
+
+        .card-header {
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border-soft);
+            border-left: 3px solid var(--accent);
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            background: rgba(255,255,255,0.03);
+            flex: none;
+        }
+        .card.nas .card-header { border-left-color: var(--nas); }
+        .card.pbs .card-header { border-left-color: var(--purple); }
+        .card.offline .card-header { border-left-color: var(--red); }
+        .card-name { font-size: 1rem; font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+        .card-ip { font-family: var(--mono); font-size: 0.66rem; color: var(--fg-muted); margin-top: 2px; }
+        .badge {
+            padding: 3px 9px; border-radius: 999px; font-size: 0.58rem; font-weight: 600;
+            text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap;
+        }
+        .badge.online { background: rgba(34,197,94,0.16); color: #4ADE80; border: 1px solid rgba(34,197,94,0.35); }
+        .badge.offline { background: rgba(239,68,68,0.16); color: #F87171; border: 1px solid rgba(239,68,68,0.35); }
+        .tag { font-size: 0.55rem; font-weight: 600; text-transform: uppercase; padding: 2px 7px; border-radius: 8px; }
+        .tag.beszel { background: rgba(59,130,246,0.22); color: #93C5FD; }
+        .tag.backup { background: rgba(163,113,247,0.22); color: #C4B5FD; }
+
+        .card-body { padding: 12px 16px; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+
+        /* ---------- Métriques ---------- */
+        .metrics-big { display: flex; flex-direction: column; gap: 10px; }
+        .metric-card {
+            background: rgba(255,255,255,0.035);
+            border: 1px solid var(--border-soft);
+            border-radius: 12px;
+            padding: 14px 16px;
+            display: flex; flex-direction: column; gap: 4px;
+            min-width: 0;
+        }
+        .metric-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+        .metric-label { font-size: 0.68rem; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.07em; font-weight: 600; }
+        .metric-value { font-size: 2rem; font-weight: 700; font-family: var(--mono); line-height: 1.1; letter-spacing: -0.02em; }
+        .metric-value.warning { color: var(--yellow); }
+        .metric-value.critical { color: var(--red); }
+        .metric-value.temp { color: var(--orange); }
+        .metric-sub { font-size: 0.66rem; color: var(--fg-muted); font-family: var(--mono); }
+        .sparkline { display: block; width: 100%; height: 64px; margin-top: 4px; }
+
+        .metrics-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .metrics-row .metric-card { padding: 10px 12px; }
+        .metrics-row .metric-value { font-size: 1.15rem; }
+        .metrics-row .sparkline { height: 30px; }
+
+        .progress-bar { height: 7px; background: rgba(255,255,255,0.07); border-radius: 4px; overflow: hidden; margin-top: 4px; }
+        .progress-fill { height: 100%; border-radius: 4px; transition: width 0.5s ease; }
+        .progress-fill.cpu { background: linear-gradient(90deg, var(--blue), #8CC8FF); box-shadow: 0 0 8px rgba(88,166,255,0.6); }
+        .progress-fill.mem { background: linear-gradient(90deg, var(--accent), #6EE7A0); box-shadow: 0 0 8px rgba(34,197,94,0.6); }
+        .progress-fill.disk { background: linear-gradient(90deg, var(--purple), #C9AFFF); box-shadow: 0 0 8px rgba(163,113,247,0.6); }
+        .progress-fill.temp { background: linear-gradient(90deg, var(--orange), #FFB37C); box-shadow: 0 0 8px rgba(240,136,62,0.6); }
+        .progress-fill.nas { background: linear-gradient(90deg, var(--nas), #9AA3F0); box-shadow: 0 0 8px rgba(111,122,223,0.6); }
+
+        /* ---------- Sondes ---------- */
+        .temps-block { border-top: 1px solid var(--border-soft); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+        .temps-title { font-size: 0.6rem; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.07em; font-weight: 600; }
+        .temps-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+        .temp-chip {
+            font-family: var(--mono); font-size: 0.66rem;
+            background: rgba(240,136,62,0.1); border: 1px solid rgba(240,136,62,0.25);
+            color: #FDBA8C; padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+        }
+        .temp-chip.warning { background: rgba(210,153,34,0.12); border-color: rgba(210,153,34,0.4); color: #E9C46A; }
+        .temp-chip.critical { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.5); color: #FCA5A5; }
+        .hw-info { font-size: 0.64rem; color: var(--fg-muted); font-family: var(--mono); }
+
+        /* ---------- Section RAID ---------- */
+        .raid-section {
+            background: linear-gradient(165deg, rgba(255,255,255,0.045), rgba(255,255,255,0.012) 45%), var(--card);
+            backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            box-shadow: 0 10px 28px rgba(0,0,0,0.38), inset 0 1px 0 rgba(255,255,255,0.07);
+            display: flex; flex-direction: column;
+            min-height: 0; max-height: 168px;
+        }
+        .raid-header {
+            padding: 8px 14px; border-bottom: 1px solid var(--border-soft);
+            display: flex; align-items: center; justify-content: space-between;
+            background: rgba(255,255,255,0.03); flex: none;
+        }
+        .raid-title { font-size: 0.78rem; font-weight: 600; }
+        .raid-summary { font-size: 0.64rem; color: var(--fg-muted); font-family: var(--mono); }
+        .raid-content { flex: 1; overflow-y: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+        .raid-item {
+            display: grid; grid-template-columns: minmax(140px, auto) 1fr auto; gap: 12px; align-items: center;
+            padding: 5px 10px; background: rgba(255,255,255,0.03);
+            border: 1px solid var(--border-soft); border-left: 2px solid var(--nas);
+            border-radius: 8px;
+        }
+        .raid-name { font-size: 0.74rem; font-weight: 600; font-family: var(--mono); }
+        .raid-meta { font-size: 0.62rem; color: var(--fg-muted); font-family: var(--mono); }
+        .raid-bar { height: 6px; background: rgba(255,255,255,0.07); border-radius: 3px; overflow: hidden; min-width: 120px; }
+        .raid-bar > div { height: 100%; border-radius: 3px; transition: width 0.5s ease; }
+        .raid-remaining { font-size: 0.68rem; font-family: var(--mono); color: var(--fg); white-space: nowrap; }
+        .raid-remaining b { color: var(--accent); }
+        .health-pill { font-size: 0.58rem; font-weight: 700; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; font-family: var(--mono); }
+        .health-pill.passed { background: rgba(34,197,94,0.15); color: #4ADE80; }
+        .health-pill.other { background: rgba(148,163,184,0.15); color: var(--fg-muted); }
+
+        .empty-state { display: flex; align-items: center; justify-content: center; padding: 18px; color: var(--fg-muted); font-size: 0.72rem; }
+
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.3); border-radius: 3px; }
+
+        @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+        .loading { animation: pulse 1.5s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) { .loading { animation: none; } }
+
+        @media (max-width: 1400px) {
+            body { overflow: auto; }
+            .dashboard { height: auto; grid-template-rows: auto auto auto; }
+            .nodes-grid { grid-template-columns: repeat(2, 1fr); grid-auto-rows: minmax(320px, auto); }
+            .raid-section { max-height: none; }
+        }
+        @media (max-width: 900px) {
+            .nodes-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <div class="dashboard">
+        <header class="header">
+            <div class="header-left">
+                <span class="status-dot" id="globalDot"></span>
+                <h1 class="header-title">Proxmox Cluster <em>Dashboard</em></h1>
+                <span class="online-count" id="onlineCount">—</span>
+            </div>
+            <div class="header-right">
+                <span class="auto-refresh" id="autoRefresh"></span>
+            </div>
+        </header>
+
+        <section class="nodes-grid" id="nodesGrid">
+            <div class="empty-state loading"><span>Chargement…</span></div>
+        </section>
+
+        <section class="raid-section" id="raidSection">
+            <div class="raid-header">
+                <h2 class="raid-title">NAS — Arrays RAID (espace restant)</h2>
+                <span class="raid-summary" id="raidSummary">Chargement…</span>
+            </div>
+            <div class="raid-content" id="raidContent">
+                <div class="empty-state loading"><span>Chargement RAID…</span></div>
+            </div>
+        </section>
+    </div>
+
+    <script>
+        window.NODES_CONFIG = {{ nodes_json | safe }};
+        window.NAS_NAME = {{ nas_name | tojson }};
+    </script>
+    <script>
+        // Node names are injected by the backend from PROXMOX_NODES_JSON (fallback: IP)
+        const NODES = window.NODES_CONFIG || {};
+        const NAS_NAME = window.NAS_NAME || "NAS";
+        const REFRESH_MS = 3000;
+        let sparkId = 0;
+        let countdown = REFRESH_MS / 1000;
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text == null ? '' : String(text);
+            return div.innerHTML;
+        }
+
+        function formatUptime(seconds) {
+            if (!seconds) return 'N/A';
+            const days = Math.floor(seconds / 86400);
+            const hours = Math.floor((seconds % 86400) / 3600);
+            const mins = Math.floor((seconds % 3600) / 60);
+            if (days) return `${days}j ${hours}h ${mins}m`;
+            if (hours) return `${hours}h ${mins}m`;
+            return `${mins}m`;
+        }
+
+        function formatBytes(bytes) {
+            if (bytes === null || bytes === undefined) return 'N/A';
+            const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+            let i = 0;
+            while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+            return `${bytes.toFixed(1)} ${units[i]}`;
+        }
+
+        function getUsageClass(p) {
+            if (p >= 90) return 'critical';
+            if (p >= 75) return 'warning';
+            return '';
+        }
+        function getTempClass(t) {
+            if (t === null || t === undefined) return '';
+            if (t >= 80) return 'critical';
+            if (t >= 65) return 'warning';
+            return '';
+        }
+
+        // Sparkline en aire avec dégradé de remplissage
+        function areaSpark(values, height, color) {
+            if (!values || values.length < 2) return '';
+            const w = 100, h = height;
+            const max = Math.max(...values, 1);
+            const min = Math.min(...values, 0);
+            const range = max - min || 1;
+            const stepX = w / (values.length - 1);
+            const pts = values.map((v, i) => `${(i * stepX).toFixed(1)},${(h - ((v - min) / range) * (h - 4) - 2).toFixed(1)}`);
+            const gid = 'g' + (++sparkId);
+            return `<svg class="sparkline" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="height:${h}px" aria-hidden="true">
+                <defs>
+                    <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="${color}" stop-opacity="0.45"/>
+                        <stop offset="100%" stop-color="${color}" stop-opacity="0.02"/>
+                    </linearGradient>
+                </defs>
+                <polygon points="0,${h} ${pts.join(' ')} ${w},${h}" fill="url(#${gid})"/>
+                <polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            </svg>`;
+        }
+
+        function progressBar(pct, cls) {
+            return `<div class="progress-bar"><div class="progress-fill ${cls}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>`;
+        }
+
+        function isRelevantTemp(k) {
+            return /^(coretemp_package_id_0|k10temp_tctl|asusec_cpu)$/.test(k)
+                || /(?:^|_)(eth\d*|nic\d*|sfp\S*|ixgbe|i40e|mlx\S*|phy|mac)(?:_|$)/i.test(k)
+                || /nvme|pci|pcie|acpitz|acpi/i.test(k);
+        }
+        function tempLabel(k) {
+            if (k === 'coretemp_package_id_0') return 'CPU';
+            if (k === 'k10temp_tctl') return 'CPU (Tctl)';
+            if (k === 'asusec_cpu') return 'CPU (ASUS)';
+            if (/nvme_composite/i.test(k)) return 'NVMe (PCIe)';
+            if (/acpitz|acpi/i.test(k)) return 'ACPI (PCH)';
+            const m = k.match(/nvme_sensor_(\d+)/i);
+            if (m) return 'NVMe Sensor ' + m[1];
+            if (/nvme/i.test(k)) return 'NVMe';
+            if (/pci|pcie/i.test(k)) return 'PCIe';
+            if (/mac/i.test(k)) return 'SFP+ (MAC)';
+            if (/phy/i.test(k)) return 'SFP+ (PHY)';
+            return 'SFP+';
+        }
+
+        function tempsBlock(temps) {
+            const entries = Object.entries(temps || {})
+                .filter(([k, v]) => typeof v === 'number' && v > 0 && v < 120 && isRelevantTemp(k))
+                .sort((a, b) => b[1] - a[1]);
+            if (!entries.length) return '';
+            return `<div class="temps-block">
+                <span class="temps-title">Sondes (${entries.length})</span>
+                <div class="temps-chips">
+                    ${entries.map(([k, v]) => `<span class="temp-chip ${getTempClass(v)}">${escapeHtml(tempLabel(k))} ${v.toFixed(0)}°C</span>`).join('')}
+                </div>
+            </div>`;
+        }
+
+        function bigMetric(label, pct, cls, color, histKey, hist, sub) {
+            return `<div class="metric-card">
+                <div class="metric-top">
+                    <span class="metric-label">${label}</span>
+                    <span class="metric-value ${getUsageClass(pct)}">${pct.toFixed(1)}%</span>
+                </div>
+                ${progressBar(pct, cls)}
+                ${areaSpark(hist[histKey], 64, color)}
+                ${sub ? `<div class="metric-sub">${sub}</div>` : ''}
+            </div>`;
+        }
+
+        function smallMetric(label, valueHtml, cls, color, histKey, hist, sub) {
+            return `<div class="metric-card">
+                <div class="metric-top">
+                    <span class="metric-label">${label}</span>
+                    <span class="metric-value ${cls}">${valueHtml}</span>
+                </div>
+                ${hist && hist[histKey] && hist[histKey].length > 1 ? areaSpark(hist[histKey], 30, color) : ''}
+                ${sub ? `<div class="metric-sub">${sub}</div>` : ''}
+            </div>`;
+        }
+
+        function cardShell(kind, name, ip, online, extra, bodyHtml) {
+            return `<article class="card ${kind} ${online ? '' : 'offline'}">
+                <div class="card-header">
+                    <div>
+                        <div class="card-name">${escapeHtml(name)} ${extra || ''}</div>
+                        <div class="card-ip">${escapeHtml(ip || '')}</div>
+                    </div>
+                    <span class="badge ${online ? 'online' : 'offline'}">${online ? 'En ligne' : 'Hors ligne'}</span>
+                </div>
+                <div class="card-body">${bodyHtml}</div>
+            </article>`;
+        }
+
+        function createNodeCard(ip, data, hist) {
+            const name = NODES[ip] || ip;
+            const online = !!data.online;
+            const cpuPct = data.cpu_usage || 0;
+            const memPct = data.mem_total ? (data.mem_usage / data.mem_total * 100) : 0;
+            const diskPct = data.disk_total ? (data.disk_usage / data.disk_total * 100) : 0;
+            const temp = data.cpu_temp;
+            const h = hist || {};
+            const body = `
+                <div class="metrics-big">
+                    ${bigMetric('CPU', cpuPct, 'cpu', '#58A6FF', 'cpu', h, 'Load ' + ((data.loadavg || []).join(', ') || 'N/A'))}
+                    ${bigMetric('Mémoire', memPct, 'mem', '#22C55E', 'mem', h, `${formatBytes(data.mem_usage || 0)} / ${formatBytes(data.mem_total || 0)}`)}
+                </div>
+                <div class="metrics-row">
+                    ${smallMetric('Disque root', diskPct.toFixed(1) + '%', getUsageClass(diskPct), '#D29922', 'disk', h, `${formatBytes(data.disk_usage)} / ${formatBytes(data.disk_total)}`)}
+                    ${smallMetric('Temp CPU', temp != null ? temp.toFixed(1) + '°C' : 'N/A', 'temp ' + getTempClass(temp), '#F0883E', 'temp', h, 'Uptime ' + formatUptime(data.uptime))}
+                </div>
+                ${tempsBlock(data.temps)}`;
+            return cardShell('', name, ip, online, '', body);
+        }
+
+        function createNasCard(data, hist) {
+            const online = !!data.online;
+            const cpuPct = data.cpu_usage || 0;
+            const memPct = data.mem_pct || (data.mem_total ? (data.mem_usage / data.mem_total * 100) : 0);
+            const diskPct = data.disk_total && data.disk_total !== 100 ? (data.disk_usage / data.disk_total * 100) : (data.disk_usage || 0);
+            const temp = data.cpu_temp;
+            const readMbps = data.disk_read_mbps || 0;
+            const writeMbps = data.disk_write_mbps || 0;
+            const h = hist || {};
+            const hw = data.cpu_model ? `${data.cpu_model} • ${data.cores || '?'}c` : '';
+            const os = data.os ? `${data.os}${data.kernel ? ' • k' + data.kernel : ''}` : '';
+            const tag = data.source === 'beszel' ? '<span class="tag beszel">Beszel</span>' : '';
+            const body = `
+                ${hw || os ? `<div class="hw-info">${escapeHtml([hw, os].filter(Boolean).join(' • '))}</div>` : ''}
+                <div class="metrics-big">
+                    ${bigMetric('CPU', cpuPct, 'cpu', '#58A6FF', 'cpu', h, 'Load ' + ((data.loadavg || []).join(', ') || 'N/A'))}
+                    ${bigMetric('Mémoire', memPct, 'mem', '#22C55E', 'mem', h, `${formatBytes(data.mem_usage)} / ${formatBytes(data.mem_total)}`)}
+                </div>
+                <div class="metrics-row">
+                    ${smallMetric('Disque global', diskPct.toFixed(1) + '%', getUsageClass(diskPct), '#D29922', 'disk', h, diskPct ? 'utilisation globale' : 'N/A')}
+                    <div class="metric-card">
+                        <div class="metric-top"><span class="metric-label">Débit I/O</span></div>
+                        <div class="metric-value" style="font-size:0.95rem;color:var(--blue)">↓ ${readMbps.toFixed(1)} Mo/s</div>
+                        <div class="metric-value" style="font-size:0.95rem;color:var(--accent)">↑ ${writeMbps.toFixed(1)} Mo/s</div>
+                        ${temp != null ? `<div class="metric-sub">CPU ${temp.toFixed(0)}°C • Uptime ${formatUptime(data.uptime)}</div>` : `<div class="metric-sub">Uptime ${formatUptime(data.uptime)}</div>`}
+                    </div>
+                </div>
+                ${tempsBlock(data.temps)}`;
+            return cardShell('nas', data.name || NAS_NAME, data.ip || '', online, tag, body);
+        }
+
+        function createPbsCard(data, hist) {
+            const online = !!data.online;
+            const cpuPct = data.cpu_usage || 0;
+            const memPct = data.mem_total ? (data.mem_usage / data.mem_total * 100) : 0;
+            const pct = data.disk_pct || 0;
+            const h = hist || {};
+            const body = `
+                <div class="metrics-big">
+                    ${bigMetric('CPU', cpuPct, 'cpu', '#58A6FF', 'cpu', h, 'Load ' + ((data.loadavg || []).join(', ') || 'N/A'))}
+                    ${bigMetric('Mémoire', memPct, 'mem', '#22C55E', 'mem', h, `${formatBytes(data.mem_usage || 0)} / ${formatBytes(data.mem_total || 0)}`)}
+                </div>
+                <div class="metrics-row" style="grid-template-columns:1fr">
+                    <div class="metric-card">
+                        <div class="metric-top">
+                            <span class="metric-label">Datastore ${escapeHtml(data.datastore || 'BKP-NAS')}</span>
+                            <span class="metric-value ${getUsageClass(pct)}">${pct.toFixed(1)}%</span>
+                        </div>
+                        ${progressBar(pct, 'disk')}
+                        ${areaSpark(h.disk, 30, '#A371F7')}
+                        <div class="metric-sub">reste ${formatBytes(data.disk_avail)} • ${formatBytes(data.disk_usage)} / ${formatBytes(data.disk_total)} • Uptime ${formatUptime(data.uptime)}</div>
+                    </div>
+                </div>`;
+            return cardShell('pbs', data.name || 'PBS', data.ip || '', online, '<span class="tag backup">Backup</span>', body);
+        }
+
+        function renderRaid(data) {
+            const nas = (data.nodes || {})['nas'] || {};
+            const raids = nas.raid_arrays || [];
+            const content = document.getElementById('raidContent');
+            const summary = document.getElementById('raidSummary');
+            if (!raids.length) {
+                content.innerHTML = '<div class="empty-state">Aucun array RAID remonté</div>';
+                summary.textContent = '—';
+                return;
+            }
+            summary.textContent = `${raids.length} arrays`;
+            content.innerHTML = raids.map(r => {
+                const pct = r.usage_pct != null ? r.usage_pct : 0;
+                const remaining = (r.remaining != null) ? r.remaining
+                    : (r.usage_pct != null && r.total ? r.total * (1 - r.usage_pct / 100) : null);
+                const remainingTxt = remaining != null ? `reste <b>${formatBytes(remaining)}</b>` : 'reste —';
+                const passed = (r.health || '').toUpperCase() === 'PASSED';
+                return `<div class="raid-item">
+                    <div>
+                        <div class="raid-name">${escapeHtml(r.device)}</div>
+                        <div class="raid-meta">${(r.raid_level || '').toUpperCase()} • ${r.raid_disks || '?'} disques • ${formatBytes(r.total)} total • état ${escapeHtml(r.raid_state || '?')}</div>
+                    </div>
+                    <div class="raid-bar"><div class="progress-fill nas" style="width:${Math.min(100, pct)}%"></div></div>
+                    <div style="display:flex;align-items:center;gap:10px">
+                        <span class="raid-remaining">${remainingTxt}</span>
+                        <span class="health-pill ${passed ? 'passed' : 'other'}">${escapeHtml(r.health || 'N/A')}</span>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        function renderNodes(data) {
+            const grid = document.getElementById('nodesGrid');
+            const nodes = data.nodes || {};
+            const hist = data.history || {};
+            let onlineCount = 0;
+            let html = '';
+            Object.entries(NODES).forEach(([ip]) => {
+                const nd = nodes[ip] || { online: false };
+                if (nd.online) onlineCount++;
+                html += createNodeCard(ip, nd, hist[ip]);
+            });
+            const nasData = nodes['nas'] || { online: false };
+            if (nasData.online) onlineCount++;
+            html += createNasCard(nasData, hist['nas']);
+            const pbsData = nodes['pbs'] || { online: false };
+            if (pbsData.online) onlineCount++;
+            html += createPbsCard(pbsData, hist['pbs']);
+            grid.innerHTML = html;
+
+            const total = Object.keys(NODES).length + 2;
+            document.getElementById('onlineCount').textContent = `${onlineCount}/${total} en ligne`;
+            document.getElementById('globalDot').className = 'status-dot' + (onlineCount === total ? '' : (onlineCount === 0 ? ' down' : ' degraded'));
+
+            renderRaid(data);
+        }
+
+        async function fetchData() {
+            try {
+                const resp = await fetch('/api/data');
+                const data = await resp.json();
+                countdown = REFRESH_MS / 1000;
+                renderNodes(data);
+            } catch (e) {
+                console.error('Fetch error:', e);
+            }
+        }
+
+        setInterval(() => {
+            countdown = countdown <= 0 ? REFRESH_MS / 1000 : countdown - 1;
+            const el = document.getElementById('autoRefresh');
+            if (el) el.textContent = `⟳ auto ${countdown}s`;
+        }, 1000);
+
+        fetchData();
+        setInterval(fetchData, REFRESH_MS);
+    </script>
+</body>
+</html>
